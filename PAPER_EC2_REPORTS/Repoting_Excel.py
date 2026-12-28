@@ -102,7 +102,7 @@ _UNSET = (0, 1.7976931348623157e308)
 # figure includes them. Their fills and orders are still stored as usual.
 EXCLUDED_SYMBOLS = {s.strip().upper()
                     for s in (os.environ.get("IBKR_EXCLUDE_SYMBOLS",
-                                             "ANT,XAG,XAU,QCOM,CPRT,GBP.USD,USD.JPY") or "").split(",")
+                                             "ANT,XAG,XAU,QCOM,CPRT,GBP.USD,USD.JPY,NZD.USD") or "").split(",")
                     if s.strip()}
 
 
@@ -851,6 +851,17 @@ def _parse_exec_time(raw):
     return raw
 
 
+def _trade_time_utc_str(row):
+    """Fill time in UTC, formatted for the sheets. Flex reports New York time,
+    the live feed UTC (see _fill_time_utc). Date-only rows stay date-only."""
+    raw_str = parse_trade_datetime(row)
+    try:
+        dt.datetime.strptime(raw_str, "%d-%b-%Y %H:%M:%S")
+    except ValueError:
+        return raw_str
+    return _fill_time_utc(row).strftime("%d-%b-%Y %H:%M:%S")
+
+
 def _to_gst(utc_str):
     """Convert a formatted UTC datetime string to Gulf Standard Time (Dubai, UTC+4).
     Returns the shifted 'DD-Mon-YYYY HH:MM:SS' string, or the original unchanged
@@ -889,7 +900,7 @@ def build_individual_trade_rows(trade_rows, date_filter=None, order_lookup=None,
         sel = list(trade_rows)
 
     # Newest first, by the real trade time.
-    sel.sort(key=_trade_sort_dt, reverse=True)
+    sel.sort(key=_fill_time_utc, reverse=True)
 
     rows = []
     for sr, r in enumerate(sel, start=1):
@@ -958,14 +969,19 @@ def _fill_fields(r, order_lookup=None, manual_prices=None):
     limit   = (led_lim if led_lim is not None
                else r.get("limitPrice") or r.get("lmtPrice") or r.get("orderLimitPrice"))
 
-    dt_str    = parse_trade_datetime(r)
+    dt_str    = _trade_time_utc_str(r)
     qty_str   = _fmt_abs(r.get("quantity"),   0)
     price_str = _fmt_abs(r.get("tradePrice"), 4)
     trigger_cell = _fmt_abs(trigger, 4)
     limit_cell   = _fmt_abs(limit,   4)
     if manual_prices:
-        m_trg, m_lim = manual_prices.get(
-            _trade_price_key(dt_str, symbol, action, qty_str, price_str), (None, None))
+        # Reports written before 28-Dec-2026 show Flex times unconverted (New
+        # York time), so fall back to that form of the key.
+        m_trg, m_lim = next(
+            (manual_prices[k] for k in
+             (_trade_price_key(t, symbol, action, qty_str, price_str)
+              for t in (dt_str, parse_trade_datetime(r)))
+             if k in manual_prices), (None, None))
         if m_trg not in (None, ""):
             trigger_cell = m_trg
         if m_lim not in (None, ""):
@@ -998,7 +1014,7 @@ DETAIL_WIDTHS  = [20, 20, 8, 12, 28, 8, 10, 12, 11, 12, 9, 12, 9, 12, 12, 13, 15
 
 def build_detail_trade_rows(trade_rows, order_lookup=None, manual_prices=None):
     groups, n, out = {}, 0, []
-    for idx, r in enumerate(sorted(trade_rows, key=_trade_sort_dt)):
+    for idx, r in enumerate(sorted(trade_rows, key=_fill_time_utc)):
         oid = r.get("permId") or r.get("ibOrderID")
         oid = str(oid) if oid not in (None, "", 0, "0") else None
         rec = order_lookup.by_perm.get(oid) if (order_lookup and oid) else None
@@ -1381,7 +1397,7 @@ def aggregate(trade_rows, portfolio=None):
             c["name"] = name
         d = parse_trade_date(r)
         if d:
-            c["dates"].append((d, parse_trade_datetime(r)))
+            c["dates"].append((_fill_time_utc(r), _trade_time_utc_str(r)))
 
     result = []
     for symbol, c in data.items():
@@ -1454,7 +1470,7 @@ def compute_realized_pnl(trade_rows):
     from collections import deque
 
     lots_by_symbol = defaultdict(deque)   # symbol -> [qty, price, sign, cpu, mult, row]
-    for r in sorted(trade_rows, key=_trade_sort_dt):
+    for r in sorted(trade_rows, key=_fill_time_utc):
         r["_openQty"] = 0.0
         symbol = r.get("symbol") or r.get("description") or "UNKNOWN"
         side   = r.get("buySell", "").upper().strip()
