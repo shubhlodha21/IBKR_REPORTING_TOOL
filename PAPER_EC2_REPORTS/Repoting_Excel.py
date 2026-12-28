@@ -102,7 +102,7 @@ _UNSET = (0, 1.7976931348623157e308)
 # figure includes them. Their fills and orders are still stored as usual.
 EXCLUDED_SYMBOLS = {s.strip().upper()
                     for s in (os.environ.get("IBKR_EXCLUDE_SYMBOLS",
-                                             "ANT,XAG,XAU,QCOM,CPRT") or "").split(",")
+                                             "ANT,XAG,XAU,QCOM,CPRT,GBP.USD,USD.JPY") or "").split(",")
                     if s.strip()}
 
 
